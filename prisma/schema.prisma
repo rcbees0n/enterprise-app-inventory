@@ -1,0 +1,415 @@
+// Enterprise Application Inventory data model.
+// Secrets are NEVER stored here: SecretReference rows hold only links to the
+// vault (CyberArk, Azure Key Vault, HashiCorp Vault, etc.) where they live.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Applications ────────────────────────────────────────────────────────────
+
+enum AppType {
+  COMMERCIAL
+  SAAS
+  BESPOKE
+  PROPRIETARY
+  OPEN_SOURCE
+}
+
+enum LifecycleStatus {
+  PLANNED
+  ACTIVE
+  SUNSETTING
+  RETIRED
+}
+
+enum Criticality {
+  LOW
+  MEDIUM
+  HIGH
+  MISSION_CRITICAL
+}
+
+enum HostingModel {
+  ON_PREMISES
+  IAAS
+  PAAS
+  SAAS
+  HYBRID
+}
+
+enum DataClassification {
+  PUBLIC
+  INTERNAL
+  CONFIDENTIAL
+  RESTRICTED
+}
+
+model Application {
+  id                 String              @id @default(cuid())
+  name               String
+  vendor             String?
+  version            String?
+  category           String?
+  appType            AppType             @default(COMMERCIAL)
+  lifecycleStatus    LifecycleStatus     @default(ACTIVE)
+  criticality        Criticality         @default(MEDIUM)
+  hostingModel       HostingModel?
+  dataClassification DataClassification?
+  department         String?
+  userCount          Int?
+  url                String?
+  description        String?
+  notes              String?
+  isSample           Boolean             @default(false)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  contacts        Contact[]
+  contracts       Contract[]
+  servers         Server[]
+  components      Component[]
+  integrations    Integration[]
+  securityProfile SecurityProfile?
+  ports           PortRule[]
+  secretRefs      SecretReference[]
+
+  @@unique([name, vendor])
+  @@index([lifecycleStatus])
+}
+
+// ─── Contacts ────────────────────────────────────────────────────────────────
+
+enum ContactRole {
+  BUSINESS_OWNER
+  TECHNICAL_POC
+  SUPPORT_POC
+  EXECUTIVE_SPONSOR
+  VENDOR_ACCOUNT_MANAGER
+  VENDOR_SUPPORT
+}
+
+model Contact {
+  id            String      @id @default(cuid())
+  applicationId String
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  role          ContactRole
+  name          String
+  title         String?
+  email         String?
+  phone         String?
+  organization  String?
+  notes         String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([applicationId])
+}
+
+// ─── Contracts & licensing ───────────────────────────────────────────────────
+
+enum LicenseType {
+  PERPETUAL
+  SUBSCRIPTION
+  TERM
+  ENTERPRISE_AGREEMENT
+  OPEN_SOURCE
+  FREEWARE
+  INTERNAL
+}
+
+enum LicenseMetric {
+  PER_USER
+  PER_DEVICE
+  PER_CORE
+  PER_SERVER
+  CONCURRENT
+  SITE
+  ENTERPRISE
+  USAGE_BASED
+  OTHER
+}
+
+enum ContractStatus {
+  ACTIVE
+  PENDING_RENEWAL
+  EXPIRED
+  CANCELLED
+}
+
+model Contract {
+  id                 String         @id @default(cuid())
+  applicationId      String
+  application        Application    @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  vendor             String?
+  reseller           String?
+  contractNumber     String?
+  poNumber           String?
+  status             ContractStatus @default(ACTIVE)
+  licenseType        LicenseType?
+  licenseMetric      LicenseMetric?
+  licenseQuantity    Int?
+  licensesInUse      Int?
+  startDate          DateTime?
+  endDate            DateTime?
+  renewalDate        DateTime?
+  autoRenew          Boolean        @default(false)
+  noticePeriodDays   Int?
+  annualCost         Decimal?       @db.Decimal(14, 2)
+  totalContractValue Decimal?       @db.Decimal(14, 2)
+  currency           String         @default("USD")
+  costCenter         String?
+  glAccount          String?
+  paymentTerms       String?
+  supportLevel       String?
+  maintenanceEndDate DateTime?
+  warrantyEndDate    DateTime?
+  documentUrl        String?
+  notes              String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@index([applicationId])
+  @@index([renewalDate])
+}
+
+// ─── Installation ────────────────────────────────────────────────────────────
+
+enum Environment {
+  PRODUCTION
+  DISASTER_RECOVERY
+  STAGING
+  TEST
+  DEVELOPMENT
+}
+
+model Server {
+  id            String      @id @default(cuid())
+  applicationId String
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  hostname      String
+  ipAddress     String?
+  environment   Environment @default(PRODUCTION)
+  serverRole    String?
+  os            String?
+  osVersion     String?
+  cpuCores      Int?
+  memoryGb      Int?
+  storageGb     Int?
+  isVirtual     Boolean     @default(true)
+  location      String?
+  notes         String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  ports PortRule[]
+
+  @@index([applicationId])
+}
+
+enum ComponentType {
+  APPLICATION_SERVER
+  WEB_SERVER
+  DATABASE
+  MIDDLEWARE
+  CLIENT
+  AGENT
+  RUNTIME
+  LIBRARY
+  SCHEDULED_JOB
+  OTHER
+}
+
+model Component {
+  id            String        @id @default(cuid())
+  applicationId String
+  application   Application   @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  name          String
+  componentType ComponentType @default(OTHER)
+  version       String?
+  vendor        String?
+  endOfSupport  DateTime?
+  notes         String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@index([applicationId])
+}
+
+enum IntegrationDirection {
+  INBOUND
+  OUTBOUND
+  BIDIRECTIONAL
+}
+
+model Integration {
+  id            String               @id @default(cuid())
+  applicationId String
+  application   Application          @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  name          String
+  direction     IntegrationDirection @default(OUTBOUND)
+  protocol      String?
+  targetSystem  String?
+  endpoint      String?
+  authMethod    String?
+  dataExchanged String?
+  frequency     String?
+  documentUrl   String?
+  notes         String?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  @@index([applicationId])
+}
+
+// ─── Security (restricted to Security / Admin roles) ─────────────────────────
+
+enum RiskRating {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model SecurityProfile {
+  id                   String      @id @default(cuid())
+  applicationId        String      @unique
+  application          Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  authenticationMethod String?
+  ssoEnabled           Boolean     @default(false)
+  mfaEnforced          Boolean     @default(false)
+  privilegedAccessMgmt Boolean     @default(false)
+  encryptionAtRest     Boolean     @default(false)
+  encryptionInTransit  Boolean     @default(false)
+  riskRating           RiskRating?
+  complianceScopes     String?
+  lastPenTestDate      DateTime?
+  lastVulnScanDate     DateTime?
+  lastAccessReviewDate DateTime?
+  securityReviewUrl    String?
+  notes                String?
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+}
+
+enum NetworkProtocol {
+  TCP
+  UDP
+  TCP_UDP
+}
+
+enum TrafficDirection {
+  INBOUND
+  OUTBOUND
+}
+
+model PortRule {
+  id            String           @id @default(cuid())
+  applicationId String
+  application   Application      @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  serverId      String?
+  server        Server?          @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  port          String
+  protocol      NetworkProtocol  @default(TCP)
+  direction     TrafficDirection @default(INBOUND)
+  service       String?
+  source        String?
+  destination   String?
+  justification String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  @@index([applicationId])
+}
+
+enum SecretType {
+  SSH_KEY
+  API_KEY
+  CERTIFICATE
+  SERVICE_ACCOUNT
+  DATABASE_CREDENTIAL
+  CLIENT_SECRET
+  OTHER
+}
+
+model SecretReference {
+  id              String      @id @default(cuid())
+  applicationId   String
+  application     Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  name            String
+  secretType      SecretType  @default(SSH_KEY)
+  vaultName       String?
+  vaultUrl        String?
+  owner           String?
+  rotationDays    Int?
+  lastRotatedAt   DateTime?
+  expiresAt       DateTime?
+  notes           String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([applicationId])
+}
+
+// ─── Identity (provisioned by Entra ID via SCIM) ─────────────────────────────
+
+model User {
+  id          String        @id @default(cuid())
+  externalId  String?       @unique
+  userName    String        @unique
+  email       String?
+  displayName String?
+  givenName   String?
+  familyName  String?
+  jobTitle    String?
+  department  String?
+  active      Boolean       @default(true)
+  provisioned Boolean       @default(false)
+  lastLoginAt DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  groups GroupMember[]
+}
+
+model Group {
+  id          String        @id @default(cuid())
+  externalId  String?       @unique
+  displayName String        @unique
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  members GroupMember[]
+}
+
+model GroupMember {
+  groupId String
+  userId  String
+  group   Group  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, userId])
+}
+
+// ─── Audit ───────────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  actorEmail    String
+  actorName     String?
+  action        String
+  entityType    String
+  entityId      String?
+  applicationId String?
+  summary       String?
+  changes       Json?
+  createdAt     DateTime @default(now())
+
+  @@index([applicationId])
+  @@index([createdAt])
+}

@@ -1,0 +1,27 @@
+image: node:22
+
+definitions:
+  services:
+    postgres:
+      image: postgres:16
+      variables:
+        POSTGRES_USER: inventory
+        POSTGRES_PASSWORD: inventory
+        POSTGRES_DB: inventory
+
+pipelines:
+  default:
+    - step:
+        name: Type-check, lint, test and build
+        caches: [node]
+        services: [postgres]
+        script:
+          - export DATABASE_URL=postgresql://inventory:inventory@localhost:5432/inventory
+          - npm ci
+          - npx prisma generate
+          - npx prisma migrate deploy
+          - npx next typegen
+          - npm run typecheck
+          - npm run lint
+          - npm test
+          - npm run build
