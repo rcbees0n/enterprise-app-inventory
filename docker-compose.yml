@@ -1,33 +1,69 @@
-# Local / evaluation stack: PostgreSQL + the app.
-#   cp .env.example .env   (fill in values)
-#   docker compose up -d --build
-# Then open http://localhost:3000 and load sample data from Administration → Data management.
+# Self-contained stack: PostgreSQL + the app, hardened for rootless Docker / Podman.
+#
+#   Connected host:  docker compose build            (or scripts/build-offline-bundle.sh)
+#   Enclave:         docker load -i app-inventory-bundle.tar.gz
+#                    cp .env.example .env  &&  edit
+#                    docker compose up -d
+#
+# Nothing in this file pulls from the internet at runtime (pull_policy: never / if_not_present).
+name: app-inventory
+
 services:
   db:
-    image: postgres:16-alpine
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    pull_policy: if_not_present
     restart: unless-stopped
+    user: "${POSTGRES_UID:-70}:${POSTGRES_GID:-70}"
     environment:
       POSTGRES_USER: inventory
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-inventory}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: inventory
+      PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:uid=${POSTGRES_UID:-70},gid=${POSTGRES_GID:-70}
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U inventory"]
+      test: ["CMD-SHELL", "pg_isready -U inventory -d inventory"]
       interval: 5s
-      retries: 10
+      retries: 20
 
   app:
-    build: .
+    image: ${APP_IMAGE:-app-inventory:latest}
+    pull_policy: never
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:22-bookworm-slim}
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://inventory:${POSTGRES_PASSWORD:-inventory}@db:5432/inventory
+      DATABASE_URL: postgresql://inventory:${POSTGRES_PASSWORD}@db:5432/inventory
     ports:
-      - "3000:3000"
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
+    networks: [backend, frontend]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache:uid=10001,gid=10001
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  # The database network has no route out of the host.
+  backend:
+    internal: true
+  # The app's network: inbound HTTPS from users / reverse proxy, outbound only to Entra ID.
+  frontend: {}
 
 volumes:
   pgdata:

@@ -1,135 +1,160 @@
 # Deployment guide
 
-This guide takes the app from the repository to a production deployment with Microsoft Entra ID single sign-on and SCIM provisioning.
+The app is built to run **entirely self-contained** in a rootless container inside Azure Government, AWS GovCloud (US) or an on-premises CUI enclave, signing users in with **Microsoft Entra ID in GCC High**. Apart from Entra ID itself, nothing in the app or its container ever contacts an external service.
 
-## 1. Hosting
+## 1. What talks to what
 
-The app is a single Node.js container plus a PostgreSQL database. Any of these work:
+| Direction | From → To | Port | Purpose |
+| --- | --- | --- | --- |
+| Inbound | Users' browsers → app (via your TLS reverse proxy / load balancer) | 443 | Web UI |
+| Inbound | Entra provisioning → app `/api/scim/v2` | 443 | SCIM user/group provisioning (see §5 for enclaves Entra can't reach) |
+| Outbound | app → `login.microsoftonline.us` | 443 | OIDC discovery, signing keys and token exchange at sign-in. **The only external host the app ever contacts.** |
+| Internal | app → PostgreSQL | 5432 | Database (on an internal-only container network) |
 
-| Option | Notes |
-| --- | --- |
-| **Azure App Service (Linux, container)** + **Azure Database for PostgreSQL Flexible Server** | Natural fit for an Entra ID shop. Use private endpoints / VNet integration so the database is not public. |
-| **Azure Container Apps** + PostgreSQL Flexible Server | Same, with scale-to-zero. |
-| **On-premises Docker host / Kubernetes** + PostgreSQL | Use `docker-compose.yml` as a starting point; put it behind your reverse proxy / load balancer with TLS. |
+Nothing else: no Microsoft Graph, no CDNs or web fonts, no telemetry (Next.js and Prisma telemetry are disabled in the image), no update checks, no external images. The browser's Content-Security-Policy only allows the app's own origin, plus the Entra sign-in page as a form target.
 
-Build the image from the repository root:
+**How this was verified:** the full stack was run on Docker networks marked `internal` (no route to the internet) with every outbound socket and DNS lookup from the app logged. The whole UI was exercised in a browser (sign-in, create/edit/delete, security tab, import), along with SCIM provisioning. The only outbound attempt recorded was `login.microsoftonline.us:443` when "Sign in with Microsoft" was clicked.
+
+**Firewall / NSG / security group egress rule:** allow the app TCP 443 to `login.microsoftonline.us` only. If egress goes through a proxy, see §3.
+
+## 2. Getting the image into the enclave
+
+Images are built on a connected build host (or one with internal mirrors) and then carried in. Nothing is pulled when the stack starts.
 
 ```bash
-docker build -t app-inventory:1.0.0 .
+# On the build host
+scripts/build-offline-bundle.sh 1.0.0
+#   → dist/app-inventory-1.0.0-bundle.tar.gz  (app image + PostgreSQL image + compose file + docs + SHA256SUMS)
+
+# Inside the enclave, after transfer and your scanning/approval process
+tar xzf app-inventory-1.0.0-bundle.tar.gz && cd app-inventory-1.0.0
+sha256sum -c SHA256SUMS
+docker load -i images.tar.gz          # or: podman load -i images.tar.gz
+cp .env.example .env                  # fill it in (§4)
+docker compose up -d                  # or: podman compose up -d
 ```
 
-The container runs `prisma migrate deploy` on start, so schema changes are applied automatically. It listens on port 3000 and exposes `/api/health` for health probes.
+### Hardened / approved base images
 
-**TLS is required in production.** Terminate HTTPS at App Service, Front Door, Application Gateway or your load balancer.
+Both images are parameters, so you can use Iron Bank or your organization's approved images and an internal npm mirror:
 
-## 2. Configuration
+```bash
+NODE_IMAGE=registry1.dso.mil/ironbank/opensource/nodejs/nodejs22:<tag> \
+POSTGRES_IMAGE=registry1.dso.mil/ironbank/opensource/postgres/postgresql:<tag> \
+NPM_REGISTRY=https://artifactory.agency.example/api/npm/npm-remote/ \
+scripts/build-offline-bundle.sh 1.0.0
+```
 
-All settings are environment variables (see `.env.example`):
+Prisma's database engines are compiled for Debian and RHEL/UBI bases and bundled into the image. If you change `POSTGRES_IMAGE`, set `POSTGRES_UID`/`POSTGRES_GID` in `.env` to the UID that image runs PostgreSQL as (Iron Bank and UBI images typically use 26). The log line `Prisma failed to detect the libssl/openssl version` on slim images is harmless: the bundled engines don't link against OpenSSL.
+
+### Container hardening (already in `docker-compose.yml`)
+
+- App runs as UID 10001, PostgreSQL as its unprivileged UID. Neither needs root, so both work under **rootless Docker** and **rootless Podman**.
+- Read-only root filesystems. The only writable paths are tmpfs mounts and the database volume.
+- `cap_drop: [ALL]` and `no-new-privileges`.
+- No privileged ports: the app listens on 3000, bound to `127.0.0.1` by default for a reverse proxy in front (`APP_BIND` to change).
+- PostgreSQL sits on an `internal` network with no route out of the host and is never published.
+- Migrations run automatically at startup with the bundled Prisma CLI (`SKIP_MIGRATIONS=true` to disable).
+
+For Kubernetes / OpenShift, carry the same settings over: `runAsNonRoot: true`, `runAsUser: 10001`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, emptyDir volumes at `/tmp` and `/app/.next/cache`.
+
+## 3. Platform options
+
+| Environment | App | Database | Notes |
+| --- | --- | --- | --- |
+| **On-prem CUI enclave** | Rootless Docker/Podman host using the bundled `docker-compose.yml` | Bundled PostgreSQL container (back up the `pgdata` volume) | TLS terminated at your reverse proxy (nginx, F5, etc.). |
+| **Azure Government** | Container on a VM, AKS, or Azure Container Apps (load the image into Azure Container Registry in Azure Government) | Bundled container, or Azure Database for PostgreSQL Flexible Server in Azure Government (set `DATABASE_URL` with `sslmode=require`) | Use private endpoints; restrict egress with NSG / Azure Firewall to `login.microsoftonline.us`. |
+| **AWS GovCloud (US)** | EC2 with rootless Docker, ECS or EKS (image in ECR in GovCloud) | Bundled container, or Amazon RDS for PostgreSQL in GovCloud | Restrict egress with security groups / AWS Network Firewall to `login.microsoftonline.us`. |
+
+**Egress through a proxy:** set `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY` and `NO_PROXY=localhost,127.0.0.1,db` in `.env`.
+**TLS inspection / internal CA:** mount the CA bundle read-only and set `NODE_EXTRA_CA_CERTS=/certs/ca.pem`.
+
+TLS is required in production. Set `AUTH_URL` to the public `https://` address.
+
+## 4. Configuration (`.env`)
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `DATABASE_URL` | Yes | PostgreSQL connection string. Add `?sslmode=require` for Azure. |
-| `AUTH_SECRET` | Yes | Random 32+ byte secret (`openssl rand -base64 32`). Store in Key Vault / App Service settings. |
-| `AUTH_URL` | Yes | Public URL, e.g. `https://appinventory.corp.example.com` |
+| `POSTGRES_PASSWORD` | Yes (bundled DB) | Long random value |
+| `DATABASE_URL` | External DB only | Overrides the bundled database |
+| `AUTH_SECRET` | Yes | `openssl rand -base64 32` |
+| `AUTH_URL` | Yes | e.g. `https://appinventory.agency.example` |
 | `AUTH_MICROSOFT_ENTRA_ID_ID` | Yes | Application (client) ID |
-| `AUTH_MICROSOFT_ENTRA_ID_SECRET` | Yes | Client secret (or reference from Key Vault) |
-| `AUTH_MICROSOFT_ENTRA_ID_ISSUER` | Yes | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
-| `SCIM_BEARER_TOKEN` | For SCIM | 32+ character random token (`npm run scim:token`) |
-| `REQUIRE_SCIM_PROVISIONING` | Recommended | `true` = only users Entra has provisioned (and not disabled) can sign in |
-| `ROLE_GROUP_ADMIN` / `_EDITOR` / `_SECURITY` / `_VIEWER` | Optional | Entra group display names mapped to roles (if you use groups rather than App Roles) |
-| `NEXT_PUBLIC_APP_NAME` | Optional | Name in the header and browser tab |
-| `TZ` | Optional | Time zone for audit timestamps, e.g. `America/Chicago` |
+| `AUTH_MICROSOFT_ENTRA_ID_SECRET` | Yes | Client secret |
+| `ENTRA_TENANT_ID` | Yes | Directory (tenant) ID |
+| `ENTRA_CLOUD` | Default `usgov` | `usgov` = GCC High / DoD (`login.microsoftonline.us`); `public` = commercial / GCC |
+| `SCIM_BEARER_TOKEN` | For SCIM | 32+ random characters (`npm run scim:token` or `openssl rand -base64 32`) |
+| `REQUIRE_SCIM_PROVISIONING` | Recommended | `true` = only provisioned, active users can sign in |
+| `ROLE_GROUP_*` | Optional | Group-to-role mapping (if not using App Roles) |
+| `NODE_USE_ENV_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS` | Optional | Egress proxy / internal CA |
 | `AUTH_DEV_LOGIN` | **Must be unset/false** | Local testing only |
 
-## 3. Microsoft Entra ID: one enterprise application for SSO and SCIM
+Keep `.env` out of source control. Store secrets in your enclave's secret store where available.
 
-Entra only offers automatic provisioning on applications created from the **Enterprise applications** blade, not ones created directly under App registrations ([Microsoft known issues](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/known-issues)). So create it there, then configure OIDC on the linked app registration.
+## 5. Entra ID (GCC High) setup
 
-### 3a. Create the application
+Use the **Microsoft Entra admin center for US Government** (`https://entra.microsoft.us`) or the Azure Government portal (`https://portal.azure.us`).
 
-1. Entra admin center → **Enterprise applications → New application → Create your own application**.
-2. Name: *Application Inventory*. Choose **Integrate any other application you don't find in the gallery (Non-gallery)** → Create.
-3. Under **Properties**, set **Assignment required?** = **Yes** (only assigned users/groups can sign in).
+### 5a. One enterprise application for sign-in and provisioning
 
-### 3b. Configure sign-in (OIDC)
+Automatic provisioning is only available on applications created from **Enterprise applications** (non-gallery), not on ones created directly under App registrations ([Microsoft known issues](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/known-issues)). That page also confirms the non-gallery/custom application is available for provisioning in the US Government clouds.
 
-Open **App registrations → All applications → Application Inventory** (the registration created with the enterprise app):
+1. **Enterprise applications → New application → Create your own application** → *Integrate any other application you don't find in the gallery (Non-gallery)*. Name it *Application Inventory*.
+2. **Properties → Assignment required? = Yes.**
 
-1. **Authentication → Add a platform → Web.** Redirect URI:
-   `https://<your-host>/api/auth/callback/microsoft-entra-id`
-   Front-channel logout URL (optional): `https://<your-host>/api/auth/signout`
-2. **Certificates & secrets → New client secret.** Copy the value into `AUTH_MICROSOFT_ENTRA_ID_SECRET`. Note the expiry and set a reminder (you can track it in the app's own Security tab).
-3. **Overview:** copy the **Application (client) ID** → `AUTH_MICROSOFT_ENTRA_ID_ID` and **Directory (tenant) ID** → issuer `https://login.microsoftonline.com/<tenant-id>/v2.0`.
-4. **Token configuration → Add optional claim → ID → `email`, `preferred_username`.**
+### 5b. Sign-in (OIDC)
 
-### 3c. Define roles (App Roles, recommended)
+In **App registrations → All applications → Application Inventory**:
 
-App registration → **App roles → Create app role** four times (Allowed member types: *Users/Groups*):
+1. **Authentication → Add a platform → Web**. Redirect URI: `https://<your-host>/api/auth/callback/microsoft-entra-id`
+2. **Certificates & secrets → New client secret** → `AUTH_MICROSOFT_ENTRA_ID_SECRET`. Track its expiry. (Azure Government limits provisioning credentials to 1 KB in total, so keep the SCIM token reasonably short: 32 to 64 characters.)
+3. **Overview**: Application (client) ID → `AUTH_MICROSOFT_ENTRA_ID_ID`; Directory (tenant) ID → `ENTRA_TENANT_ID`. Keep `ENTRA_CLOUD=usgov`.
+4. **Token configuration → Add optional claim → ID token →** `email`, `preferred_username`.
+5. **API permissions:** the app needs none beyond sign-in (`openid`, `profile`, `email`). It never calls Microsoft Graph.
 
-| Display name | Value |
+### 5c. Roles
+
+Create App Roles (**App registration → App roles**): `Inventory.Admin`, `Inventory.Editor`, `Inventory.Security`, `Inventory.Viewer`. Then assign Entra groups to them under **Enterprise applications → Application Inventory → Users and groups**. The roles arrive in the ID token's `roles` claim. Alternatively, map SCIM-provisioned groups with the `ROLE_GROUP_*` variables.
+
+| Role | Access |
 | --- | --- |
-| Inventory Administrator | `Inventory.Admin` |
-| Inventory Editor | `Inventory.Editor` |
-| Inventory Security | `Inventory.Security` |
-| Inventory Viewer | `Inventory.Viewer` |
+| Viewer | Read everything except the Security tab |
+| Editor | Viewer + edit applications, contacts, contracts, installation |
+| Security | Read everything; view and edit the Security tab |
+| Administrator | Everything, including import, data management, users, audit log |
 
-Then **Enterprise applications → Application Inventory → Users and groups → Add user/group**, and assign Entra groups to these roles, for example:
+### 5d. SCIM provisioning
 
-| Entra group | App role |
-| --- | --- |
-| `SG-AppInventory-Admins` | Inventory Administrator |
-| `SG-AppInventory-Editors` | Inventory Editor |
-| `SG-InfoSec` | Inventory Security |
-| `SG-EnterpriseServices` | Inventory Viewer |
+The Entra provisioning service has to reach the app's SCIM endpoint over HTTPS. Pick the option that fits the network:
 
-Assigning *groups* to app roles requires Entra ID P1 or higher. Roles arrive in the `roles` claim at sign-in. A user in several groups gets the combined permissions.
+**Option A: the app's SCIM endpoint is reachable from Entra** (typical for Azure Government / GovCloud deployments behind an application gateway or WAF). Expose only the `/api/scim/v2/*` path to the Entra provisioning service, keeping the UI internal if you prefer.
 
-*Alternative:* skip App Roles and set `ROLE_GROUP_*` to the display names of groups that Entra provisions via SCIM (step 4). Roles are then read from the app's database on every request.
+1. **Enterprise applications → Application Inventory → Provisioning → Automatic**
+2. Tenant URL `https://<your-host>/api/scim/v2`, Secret Token = `SCIM_BEARER_TOKEN` → **Test Connection**
+3. Keep the default user and group mappings. Scope: *Sync only assigned users and groups*. Turn provisioning **On**.
 
-## 4. SCIM provisioning
+**Option B: fully enclosed on-prem enclave, no inbound path from Entra.** Use the **Microsoft Entra provisioning agent** for on-premises applications, installed on a Windows server inside the enclave. It makes only outbound connections to Entra and forwards provisioning requests to the app's SCIM endpoint on the internal network ([architecture](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/on-premises-application-provisioning-architecture)). Confirm with your Microsoft account team that the on-premises SCIM provisioning agent is enabled for your GCC High tenant before relying on it. In this design the agent host, not the app, needs outbound access to Entra.
 
-1. Generate a token: `npm run scim:token`, set it as `SCIM_BEARER_TOKEN` and restart the app.
-2. **Enterprise applications → Application Inventory → Provisioning → Get started**, Provisioning Mode: **Automatic**.
-3. Admin Credentials:
-   - **Tenant URL:** `https://<your-host>/api/scim/v2`
-   - **Secret Token:** the token from step 1
-   - **Test Connection** should succeed.
-4. **Mappings:** keep *Provision Microsoft Entra ID Users* and *Provision Microsoft Entra ID Groups* enabled. The default attribute mappings work; the app uses `userName`, `active`, `displayName`, `name.givenName`, `name.familyName`, `emails[type eq "work"].value`, `title`, `externalId` and enterprise `department`.
-5. **Settings → Scope:** *Sync only assigned users and groups*.
-6. Turn **Provisioning Status = On** and save.
+**Option C: no SCIM.** Leave `REQUIRE_SCIM_PROVISIONING=false`. Users are created on first sign-in, and access is controlled entirely by Entra assignment (Assignment required = Yes) and App Roles. Removing someone's assignment in Entra stops them signing in again. Their current session lasts up to 8 hours.
 
-Once users appear under **Administration → Users & roles**, set `REQUIRE_SCIM_PROVISIONING=true` so that disabling or unassigning someone in Entra immediately blocks their access (roles and status are re-checked on every request).
+Once provisioning works, set `REQUIRE_SCIM_PROVISIONING=true`. Disabling or unassigning a user in Entra then blocks them on their very next request.
 
-What happens when:
+## 6. Load your data
 
-| Entra event | Effect in the app |
-| --- | --- |
-| User assigned | User created (provisioned) |
-| User disabled / unassigned | `active = false`, sign-in blocked, current session stops working |
-| User deleted | User removed |
-| Group membership changes | Group membership updated (affects `ROLE_GROUP_*` mappings) |
+Sign in as an Administrator → **Administration → Data management** (remove sample data) → **Import & export** (upload your tracker, review the preview, import).
 
-All SCIM events are written to the audit log.
+## 7. Go-live checklist
 
-## 5. Load your data
-
-1. Sign in as an Administrator.
-2. **Administration → Data management:** remove sample data if it was loaded.
-3. **Administration → Import & export:** upload your software / warranty tracker, review the preview, import.
-4. Complete installation and security details per application.
-
-## 6. Go-live checklist
-
-- [ ] `AUTH_DEV_LOGIN` unset or `false` (the yellow banner must not appear)
-- [ ] HTTPS only, `AUTH_URL` uses `https://`
-- [ ] `AUTH_SECRET`, client secret and SCIM token stored in Key Vault / secret store, not in source control
-- [ ] Database not publicly reachable; backups / point-in-time restore enabled
-- [ ] Enterprise app has **Assignment required = Yes**
-- [ ] Roles assigned to the right groups; Security role limited to InfoSec
-- [ ] SCIM provisioning on and `REQUIRE_SCIM_PROVISIONING=true`
+- [ ] Images built from approved bases, scanned, and transferred with checksums verified
+- [ ] `AUTH_DEV_LOGIN` unset (no yellow banner on screen)
+- [ ] HTTPS only; `AUTH_URL` uses `https://`
+- [ ] Egress limited to `login.microsoftonline.us:443` (or the proxy)
+- [ ] Database not exposed; `pgdata` volume backed up / RDS or Flexible Server backups on
+- [ ] Enterprise app **Assignment required = Yes**; roles assigned; Security role limited to InfoSec
+- [ ] SCIM option chosen (§5d); `REQUIRE_SCIM_PROVISIONING=true` if provisioning is on
+- [ ] Client secret and SCIM token expiry/rotation owner recorded
 - [ ] Health probe on `/api/health`
-- [ ] Client secret expiry tracked and rotation owner named
 
-## 7. Upgrades
+## 8. Upgrades
 
-Pull the new version, rebuild the image and redeploy. Migrations run automatically at container start. Take a database backup first.
+Build a new bundle, transfer it, `docker load`, update `APP_IMAGE` in `.env` if versioned, then `docker compose up -d`. Migrations run automatically. Back up the database first.

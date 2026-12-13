@@ -1,8 +1,15 @@
 # Enterprise Application Inventory
 
-A secure, tabbed web app for the Enterprise Services unit to track every commercial, SaaS, bespoke and proprietary application: who owns it, what it costs and when it renews, where and how it is installed, and its security posture.
+A secure, self-contained, tabbed web app for the Enterprise Services unit to track every commercial, SaaS, bespoke and proprietary application: who owns it, what it costs and when it renews, where and how it is installed, and its security posture.
 
 ![Stack](https://img.shields.io/badge/Next.js-16-black) ![DB](https://img.shields.io/badge/PostgreSQL-14%2B-336791) ![Auth](https://img.shields.io/badge/SSO-Microsoft%20Entra%20ID-0078d4) ![SCIM](https://img.shields.io/badge/SCIM-2.0-555)
+
+## Built for government and CUI environments
+
+- **Self-contained:** runs from a rootless container plus PostgreSQL with no internet access. The only external host it ever contacts is the Entra ID sign-in authority (`login.microsoftonline.us` for GCC High). No CDNs, web fonts, telemetry or Microsoft Graph calls.
+- **Rootless and hardened:** non-root UID, read-only filesystem, all capabilities dropped, database on an internal-only network.
+- **Air-gap delivery:** `scripts/build-offline-bundle.sh` packages the images for `docker load` / `podman load` inside the enclave. Base images and npm registry can point at Iron Bank or internal mirrors.
+- Runs in Azure Government, AWS GovCloud (US) or an on-prem CUI enclave. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## What it does
 
@@ -17,7 +24,7 @@ A secure, tabbed web app for the Enterprise Services unit to track every commerc
 | **Activity tab** | Field-level change history for the application. |
 | **Renewals** | Calendar of contracts due in 30/90/180/365 days, with notice deadlines. |
 | **Administration** | Spreadsheet import (with preview and automatic column matching), Excel export, import template, load/remove sample data, users and roles, full audit log. |
-| **Identity** | Microsoft Entra ID single sign-on (OIDC), roles from Entra App Roles or Entra groups, and a SCIM 2.0 endpoint so Entra provisions and deprovisions users and groups automatically. |
+| **Identity** | Microsoft Entra ID single sign-on (OIDC; GCC High by default, commercial optional), roles from Entra App Roles or Entra groups, and a SCIM 2.0 endpoint so Entra provisions and deprovisions users and groups automatically. |
 
 ## Roles
 
@@ -43,11 +50,11 @@ npm run dev              # http://localhost:3000
 
 With `AUTH_DEV_LOGIN=true` the sign-in page lets you pick a role, so you can try every permission level without Entra ID. **Never enable it in production.**
 
-### With Docker
+### With Docker / Podman
 
 ```bash
-cp .env.example .env     # fill in AUTH_SECRET at minimum
-docker compose up -d --build
+cp .env.example .env     # set POSTGRES_PASSWORD and AUTH_SECRET at minimum
+docker compose build && docker compose up -d
 ```
 
 Then sign in and use **Administration → Data management → Load sample data**.

@@ -3,7 +3,10 @@
 // vault (CyberArk, Azure Key Vault, HashiCorp Vault, etc.) where they live.
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  // Engines are bundled into the image so nothing is downloaded at runtime.
+  // Extra targets let the same build run on Debian/Ubuntu and RHEL/UBI (Iron Bank) bases.
+  binaryTargets = ["native", "debian-openssl-1.1.x", "debian-openssl-3.0.x", "rhel-openssl-3.0.x"]
 }
 
 datasource db {

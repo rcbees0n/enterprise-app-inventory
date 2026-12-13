@@ -1,32 +1,35 @@
 import NextAuth from "next-auth";
 import type { Provider } from "next-auth/providers";
-import MicrosoftEntraID from "next-auth/providers/microsoft-entra-id";
 import Credentials from "next-auth/providers/credentials";
 import { prisma } from "@/lib/db";
 import { ROLES, type Role } from "@/lib/roles";
-import { devLoginEnabled, entraConfigured, requireScimProvisioning } from "@/lib/config";
+import { devLoginEnabled, entraConfigured, entraIssuer, requireScimProvisioning } from "@/lib/config";
 import { findUserByIdentity } from "@/lib/users";
 
 const providers: Provider[] = [];
 
 if (entraConfigured()) {
-  providers.push(
-    MicrosoftEntraID({
-      clientId: process.env.AUTH_MICROSOFT_ENTRA_ID_ID,
-      clientSecret: process.env.AUTH_MICROSOFT_ENTRA_ID_SECRET,
-      issuer: process.env.AUTH_MICROSOFT_ENTRA_ID_ISSUER,
-      authorization: { params: { scope: "openid profile email" } },
-      // Skip the Graph photo lookup: it bloats the session cookie and needs User.Read.
-      profile(profile) {
-        return {
-          id: (profile.oid as string) ?? profile.sub,
-          name: profile.name,
-          email: (profile.email as string) ?? (profile.preferred_username as string),
-          image: null,
-        };
-      },
-    }),
-  );
+  // Plain OIDC against the tenant's own authority (login.microsoftonline.us for GCC High).
+  // The only outbound calls are OIDC discovery, JWKS and the token exchange with that host;
+  // nothing is requested from Microsoft Graph or any other service.
+  providers.push({
+    id: "microsoft-entra-id",
+    name: "Microsoft Entra ID",
+    type: "oidc",
+    issuer: entraIssuer()!,
+    clientId: process.env.AUTH_MICROSOFT_ENTRA_ID_ID,
+    clientSecret: process.env.AUTH_MICROSOFT_ENTRA_ID_SECRET,
+    authorization: { params: { scope: "openid profile email" } },
+    checks: ["pkce", "state", "nonce"],
+    profile(profile) {
+      return {
+        id: (profile.oid as string) ?? profile.sub,
+        name: profile.name as string,
+        email: ((profile.email as string) ?? (profile.preferred_username as string))?.toLowerCase(),
+        image: null,
+      };
+    },
+  });
 }
 
 if (devLoginEnabled()) {

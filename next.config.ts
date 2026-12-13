@@ -13,6 +13,8 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   serverExternalPackages: ["exceljs"],
   experimental: { serverActions: { bodySizeLimit: "10mb" } },
+  // Never phone home: no telemetry, no remote images, no external font downloads.
+  images: { unoptimized: true },
   turbopack: {
     rules: {
       "*.css": {
