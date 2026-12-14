@@ -65,6 +65,7 @@ model Application {
   hostingModel       HostingModel?
   dataClassification DataClassification?
   department         String?
+  location           String?
   userCount          Int?
   url                String?
   description        String?
@@ -121,9 +122,20 @@ enum LicenseType {
   SUBSCRIPTION
   TERM
   ENTERPRISE_AGREEMENT
+  MONTH_TO_MONTH
+  ONE_TIME
   OPEN_SOURCE
   FREEWARE
   INTERNAL
+}
+
+enum RenewalPlan {
+  RENEW
+  AUTO_RENEW
+  RE_EVALUATE
+  RENEGOTIATE
+  TERMINATE
+  NOT_APPLICABLE
 }
 
 enum LicenseMetric {
@@ -158,16 +170,23 @@ model Contract {
   licenseMetric      LicenseMetric?
   licenseQuantity    Int?
   licensesInUse      Int?
+  termMonths         Int?
   startDate          DateTime?
   endDate            DateTime?
   renewalDate        DateTime?
   autoRenew          Boolean        @default(false)
   noticePeriodDays   Int?
+  notificationDate   DateTime?
+  renewalPlan        RenewalPlan?
+  notifyContacts     String?
+  quantity           Int?
+  unitCost           Decimal?       @db.Decimal(14, 2)
   annualCost         Decimal?       @db.Decimal(14, 2)
   totalContractValue Decimal?       @db.Decimal(14, 2)
   currency           String         @default("USD")
   costCenter         String?
   glAccount          String?
+  paymentMethod      String?
   paymentTerms       String?
   supportLevel       String?
   maintenanceEndDate DateTime?

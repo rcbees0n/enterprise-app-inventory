@@ -1,6 +1,6 @@
 import { FileText } from "lucide-react";
 import { ENTITIES } from "@/lib/entities";
-import { daysUntil, formatDate, formatMoney, humanize } from "@/lib/format";
+import { daysUntil, decisionDeadline, formatDate, formatMoney, humanize } from "@/lib/format";
 import { Badge, Card, CardHeader, EmptyState, EnumBadge } from "@/components/ui";
 import { FieldGrid } from "@/components/FieldGrid";
 import { AddButton, RowActions } from "@/components/EntityTable";
@@ -43,9 +43,7 @@ export function ContractsTab({ app, canEdit }: { app: LoadedApp; canEdit: boolea
       {canEdit && <div className="flex justify-end"><AddButton entity="contract" applicationId={app.id} label="Add another contract" /></div>}
       {app.contracts.map((c) => {
         const days = daysUntil(c.renewalDate ?? c.endDate);
-        const noticeBy = c.noticePeriodDays && (c.renewalDate ?? c.endDate)
-          ? new Date((c.renewalDate ?? c.endDate)!.getTime() - c.noticePeriodDays * 86_400_000)
-          : null;
+        const noticeBy = decisionDeadline(c);
         return (
           <Card key={c.id}>
             <CardHeader
@@ -61,8 +59,10 @@ export function ContractsTab({ app, canEdit }: { app: LoadedApp; canEdit: boolea
                   {formatDate(c.renewalDate ?? c.endDate) || "No date"}
                   {days !== null && <Badge tone={days < 0 ? "red" : days <= 90 ? "amber" : "green"}>{days < 0 ? `${-days} days overdue` : `${days} days away`}</Badge>}
                   {c.autoRenew && <Badge tone="blue">Auto-renews</Badge>}
+                  {c.renewalPlan && c.renewalPlan !== "AUTO_RENEW" && <Badge tone={c.renewalPlan === "TERMINATE" ? "red" : c.renewalPlan === "RENEW" ? "green" : "amber"}>Plan: {humanize(c.renewalPlan)}</Badge>}
                 </div>
-                {noticeBy && <p className="mt-1.5 text-xs text-slate-500">Cancellation notice due by {formatDate(noticeBy)} ({c.noticePeriodDays} days)</p>}
+                {noticeBy && <p className="mt-1.5 text-xs text-slate-500">Renewal decision / notice due by {formatDate(noticeBy)}{!c.notificationDate && ` (${c.noticePeriodDays} days)`}</p>}
+                {c.notifyContacts && <p className="mt-1 text-xs text-slate-500">Notify: {c.notifyContacts}</p>}
               </div>
               <Utilization owned={c.licenseQuantity} used={c.licensesInUse} />
             </div>

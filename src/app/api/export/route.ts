@@ -16,7 +16,7 @@ export async function GET() {
     const base = {
       name: a.name, vendor: a.vendor, version: a.version, category: a.category,
       appType: humanize(a.appType), lifecycleStatus: humanize(a.lifecycleStatus), criticality: humanize(a.criticality),
-      hostingModel: humanize(a.hostingModel), department: a.department, userCount: a.userCount, url: a.url, description: a.description,
+      hostingModel: humanize(a.hostingModel), department: a.department, location: a.location, userCount: a.userCount, url: a.url, description: a.description,
       businessOwner: bo?.name, businessOwnerEmail: bo?.email, businessOwnerPhone: bo?.phone,
       technicalPoc: tp?.name, technicalPocEmail: tp?.email, supportPoc: sp?.name, supportPocEmail: sp?.email, supportPhone: sp?.phone,
       notes: a.notes,
@@ -27,7 +27,9 @@ export async function GET() {
         ...base,
         ...(c && {
           contractNumber: c.contractNumber, poNumber: c.poNumber, reseller: c.reseller, contractStatus: humanize(c.status),
-          licenseType: humanize(c.licenseType), licenseMetric: humanize(c.licenseMetric), licenseQuantity: c.licenseQuantity, licensesInUse: c.licensesInUse,
+          licenseType: humanize(c.licenseType), licenseMetric: humanize(c.licenseMetric), licenseQuantity: c.licenseQuantity, licensesInUse: c.licensesInUse, termMonths: c.termMonths,
+          notificationDate: c.notificationDate, renewalPlan: humanize(c.renewalPlan), notifyContacts: c.notifyContacts,
+          quantity: c.quantity, unitCost: c.unitCost ? Number(c.unitCost) : null, paymentMethod: c.paymentMethod, contractNotes: c.notes,
           startDate: c.startDate, endDate: c.endDate, renewalDate: c.renewalDate, autoRenew: c.autoRenew ? "Yes" : "No",
           noticePeriodDays: c.noticePeriodDays, annualCost: c.annualCost ? Number(c.annualCost) : null,
           totalContractValue: c.totalContractValue ? Number(c.totalContractValue) : null, currency: c.currency,

@@ -94,8 +94,13 @@ function convert(col: ColumnDef, v: Cell, warnings: string[]) {
     }
     case "bool":
       return parseBool(v);
+    case "ignore":
+      return null;
+    case "people":
+      return parsePeople(v);
     case "enum": {
       if (v === null || String(v).trim() === "") return null;
+      if (/^(other|none|n\/?a|tbd|-+)$/i.test(String(v).trim())) return null;
       const e = matchEnum(col.enumName!, String(v));
       if (!e) warnings.push(`${label}: "${v}" not recognized, default used`);
       return e;
@@ -108,11 +113,103 @@ function convert(col: ColumnDef, v: Cell, warnings: string[]) {
   }
 }
 
+/**
+ * People columns: plain text, or SharePoint person fields exported as
+ * "Jane Doe;#10;#John Roe;#208" (name;#id pairs).
+ */
+export function parsePeople(v: Cell): string | null {
+  if (v === null) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  const names = s
+    .split(/;#|;|\n/)
+    .map((p) => p.trim())
+    .filter((p) => p && !/^\d+$/.test(p));
+  return names.length ? [...new Set(names)].join(", ") : null;
+}
+
+type Values = ParsedRow["values"];
+const has = (v: unknown) => v !== null && v !== undefined && v !== "";
+
+/**
+ * Derive fields that trackers express indirectly: PO vs contract numbers,
+ * term length, annual cost from a multi-year total, renewal plan effects, etc.
+ * Only fills values that the sheet did not provide directly.
+ */
+export function deriveValues(values: Values, warnings: string[]) {
+  const v = values;
+  const notes = (key: string, text: unknown) => {
+    if (!has(text)) return;
+    v[key] = has(v[key]) ? `${v[key]}\n${text}` : String(text);
+  };
+
+  // "Agreement/PO #": PO numbers vs agreement/contract references vs placeholders.
+  if (has(v.agreementRef)) {
+    const ref = String(v.agreementRef).trim();
+    if (/^p\.?o\.?\s*#?\s*\d/i.test(ref)) { if (!has(v.poNumber)) v.poNumber = ref.replace(/^p\.?o\.?\s*#?\s*/i, "PO "); }
+    else if (/^(future|placeholder|ongoing|tbd|n\/?a)\b/i.test(ref)) {
+      notes("contractNotes", `Agreement reference: ${ref}`);
+      if (/^future/i.test(ref) && !has(v.lifecycleStatus)) v.lifecycleStatus = "PLANNED";
+    } else if (!has(v.contractNumber)) v.contractNumber = ref;
+  }
+  delete v.agreementRef;
+
+  // Only keep reference "links" that are actual URLs (SharePoint exports often drop the URL).
+  if (has(v.referenceLinks) && !has(v.documentUrl)) {
+    const url = String(v.referenceLinks).match(/https?:\/\/\S+/)?.[0];
+    if (url) v.documentUrl = url;
+  }
+  delete v.referenceLinks;
+
+  // Term length: "1-yr", "3 years", "18 months".
+  if (!has(v.termMonths) && has(v.termLabel)) {
+    const t = String(v.termLabel);
+    const y = t.match(/(\d+)\s*-?\s*(yr|year)/i);
+    const m = t.match(/(\d+)\s*-?\s*(mo|month)/i);
+    if (y) v.termMonths = Number(y[1]) * 12;
+    else if (m) v.termMonths = Number(m[1]);
+    else if (/perpetual/i.test(t) && !has(v.renewalPlan)) v.renewalPlan = "NOT_APPLICABLE";
+  }
+  delete v.termLabel;
+
+  if (v.startDate instanceof Date && v.endDate instanceof Date && v.endDate < v.startDate) {
+    warnings.push("Contract End is before Contract Start: check the dates");
+  }
+
+  // Renewal plan implications.
+  if (v.renewalPlan === "AUTO_RENEW" && !has(v.autoRenew)) v.autoRenew = true;
+  if (v.renewalPlan === "TERMINATE" && !has(v.lifecycleStatus)) v.lifecycleStatus = "SUNSETTING";
+
+  // Annual cost from the total term cost (one-time purchases have no annual cost).
+  if (!has(v.annualCost) && has(v.totalContractValue) && v.licenseType !== "ONE_TIME" && v.licenseType !== "PERPETUAL") {
+    const total = Number(v.totalContractValue);
+    const months = Number(v.termMonths) || 12;
+    if (total > 0) v.annualCost = (months >= 12 ? (total * 12) / months : total).toFixed(2);
+  }
+  if (has(v.totalContractValue) && Number(v.totalContractValue) === 0) v.totalContractValue = null;
+
+  // For software, a billed quantity that isn't just the number of months is a license count.
+  if (
+    !has(v.licenseQuantity) && has(v.quantity) && v.licenseType !== "MONTH_TO_MONTH" &&
+    /software|\bsw\b|licen[cs]e/i.test(String(v.category ?? "")) && Number(v.quantity) !== Number(v.termMonths)
+  ) v.licenseQuantity = v.quantity;
+
+  // Location notes fold into the location.
+  if (has(v.locationNotes)) v.location = has(v.location) ? `${v.location}: ${v.locationNotes}` : v.locationNotes;
+  delete v.locationNotes;
+
+  notes("contractNotes", v.renewalNotes);
+  notes("contractNotes", v.costNotes);
+  delete v.renewalNotes;
+  delete v.costNotes;
+}
+
 /** Map raw rows (keyed by original header) to canonical import records. */
 export function parseRows(headers: string[], raw: RawRow[], firstDataRow = 2): ParseOutput {
   const used = new Set<string>();
   const mappedHeaders = headers.map((header) => {
     const key = matchHeader(header);
+    if (key === "ignored") return { header, key };
     if (key && !used.has(key)) { used.add(key); return { header, key }; }
     return { header, key: null };
   });
@@ -127,12 +224,14 @@ export function parseRows(headers: string[], raw: RawRow[], firstDataRow = 2): P
     for (const { header, key } of mappedHeaders) {
       const v = r[header] ?? null;
       if (v !== null && String(v).trim() !== "") empty = false;
+      if (key === "ignored") continue;
       if (key) values[key] = convert(COL_BY_KEY.get(key)!, v, warnings);
       else if (v !== null && String(v).trim() !== "" && header.trim()) extras[header] = v instanceof Date ? v.toISOString().slice(0, 10) : String(v).trim();
     }
     if (empty) return;
     if (!values.name) errors.push("Missing application name");
     if (values.renewalDate == null && values.endDate) values.renewalDate = values.endDate;
+    deriveValues(values, warnings);
     rows.push({ rowNumber: firstDataRow + i, values, extras, warnings, errors });
   });
   return { mappedHeaders, rows };

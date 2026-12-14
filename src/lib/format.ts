@@ -45,3 +45,10 @@ export function daysUntil(d: Date | string | null | undefined, now = new Date())
   const date = typeof d === "string" ? new Date(d) : d;
   return Math.ceil((date.getTime() - now.getTime()) / 86_400_000);
 }
+
+/** When a renewal decision (or cancellation notice) is due: the recorded date, else the due date minus the notice period. */
+export function decisionDeadline(c: { notificationDate?: Date | null; noticePeriodDays?: number | null; renewalDate?: Date | null; endDate?: Date | null }): Date | null {
+  if (c.notificationDate) return c.notificationDate;
+  const due = c.renewalDate ?? c.endDate;
+  return due && c.noticePeriodDays ? new Date(due.getTime() - c.noticePeriodDays * 86_400_000) : null;
+}

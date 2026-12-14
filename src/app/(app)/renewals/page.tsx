@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { CalendarClock } from "lucide-react";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/session";
-import { daysUntil, formatDate, formatMoney, humanize } from "@/lib/format";
+import { daysUntil, decisionDeadline, formatDate, formatMoney, humanize } from "@/lib/format";
 import { Badge, Card, EmptyState, EnumBadge, PageHeader, Table, Td, Th } from "@/components/ui";
 
 export const metadata: Metadata = { title: "Renewals" };
@@ -62,13 +62,13 @@ export default async function RenewalsPage({ searchParams }: PageProps<"/renewal
           <Table>
             <thead className="bg-slate-50/60">
               <tr>
-                <Th>Due</Th><Th>Application</Th><Th>Contract</Th><Th>Business owner</Th><Th>Notice deadline</Th><Th className="text-right">Annual cost</Th>
+                <Th>Due</Th><Th>Application</Th><Th>Contract</Th><Th>Business owner</Th><Th>Decision due</Th><Th className="text-right">Annual cost</Th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {rows.map((r) => {
                 const d = daysUntil(r.due)!;
-                const notice = r.noticePeriodDays ? new Date(r.due.getTime() - r.noticePeriodDays * 86_400_000) : null;
+                const notice = decisionDeadline(r);
                 const nd = notice ? daysUntil(notice)! : null;
                 return (
                   <tr key={r.id} className="hover:bg-slate-50">
@@ -82,7 +82,7 @@ export default async function RenewalsPage({ searchParams }: PageProps<"/renewal
                     </Td>
                     <Td>
                       <div>{r.vendor ?? r.application.vendor ?? "—"} {r.contractNumber && <span className="text-slate-500">#{r.contractNumber}</span>}</div>
-                      <div className="mt-1 flex gap-1">{r.licenseType && <Badge>{humanize(r.licenseType)}</Badge>}{r.autoRenew && <Badge tone="blue">Auto-renews</Badge>}</div>
+                      <div className="mt-1 flex gap-1">{r.licenseType && <Badge>{humanize(r.licenseType)}</Badge>}{r.autoRenew && <Badge tone="blue">Auto-renews</Badge>}{r.renewalPlan && r.renewalPlan !== "AUTO_RENEW" && <Badge tone={r.renewalPlan === "TERMINATE" ? "red" : "amber"}>{humanize(r.renewalPlan)}</Badge>}</div>
                     </Td>
                     <Td>{r.application.contacts[0]?.name ?? <span className="text-rose-600">Missing</span>}</Td>
                     <Td>{notice ? <span className={clsx(nd! < 0 && "text-rose-600", nd! >= 0 && nd! <= 30 && "font-medium text-amber-700")}>{formatDate(notice)}{nd! < 0 && " (passed)"}</span> : <span className="text-slate-400">—</span>}</Td>

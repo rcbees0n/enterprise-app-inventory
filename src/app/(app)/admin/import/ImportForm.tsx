@@ -8,7 +8,7 @@ import { commitImport, previewImport, type PreviewResult } from "../actions";
 import { Badge, Card, CardHeader, buttonStyles } from "@/components/ui";
 import { COLUMNS } from "@/lib/import/columns";
 
-const HEADER_LABEL = Object.fromEntries(COLUMNS.map((c) => [c.key, c.header]));
+const HEADER_LABEL: Record<string, string> = { ...Object.fromEntries(COLUMNS.map((c) => [c.key, c.header])), ignored: "Ignored" };
 
 export function ImportForm() {
   const [preview, previewAction, previewing] = useActionState(previewImport, { ok: false } as PreviewResult);

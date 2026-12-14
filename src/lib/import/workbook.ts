@@ -1,5 +1,5 @@
 import ExcelJS from "exceljs";
-import { COLUMNS, ENUM_ALIASES } from "./columns";
+import { ENUM_ALIASES, TEMPLATE_COLUMNS } from "./columns";
 import { gridToRows, parseCsv, parseRows, type Cell } from "./parse";
 import { humanize } from "@/lib/format";
 
@@ -53,15 +53,15 @@ function styleHeader(ws: ExcelJS.Worksheet) {
 export async function buildTemplate(): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Applications");
-  ws.columns = COLUMNS.map((c) => ({ header: c.header, key: c.key, width: Math.max(14, c.header.length + 4) }));
-  ws.addRow(Object.fromEntries(COLUMNS.map((c) => [c.key, c.example ?? ""])));
+  ws.columns = TEMPLATE_COLUMNS().map((c) => ({ header: c.header, key: c.key, width: Math.max(14, c.header.length + 4) }));
+  ws.addRow(Object.fromEntries(TEMPLATE_COLUMNS().map((c) => [c.key, c.example ?? ""])));
   styleHeader(ws);
 
   const help = wb.addWorksheet("Instructions");
   help.columns = [{ header: "Column", width: 26 }, { header: "Accepted values / format", width: 90 }];
   styleHeader(help);
   help.addRow(["Application Name", "Required. Rows are matched to existing applications by name + vendor, so re-importing updates instead of duplicating."]);
-  for (const c of COLUMNS) {
+  for (const c of TEMPLATE_COLUMNS()) {
     if (c.kind === "enum") {
       const values = Object.keys(ENUM_ALIASES[c.enumName!]).map(humanize).join(", ");
       help.addRow([c.header, values]);
@@ -76,12 +76,12 @@ export async function buildTemplate(): Promise<Buffer> {
 export async function buildExport(rows: Record<string, unknown>[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Applications");
-  ws.columns = COLUMNS.map((c) => ({
+  ws.columns = TEMPLATE_COLUMNS().map((c) => ({
     header: c.header, key: c.key, width: Math.max(14, c.header.length + 4),
     style: c.kind === "date" ? { numFmt: "yyyy-mm-dd" } : c.kind === "money" ? { numFmt: "#,##0.00" } : undefined,
   }));
   for (const r of rows) ws.addRow(r);
   styleHeader(ws);
-  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: COLUMNS.length } };
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: TEMPLATE_COLUMNS().length } };
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
